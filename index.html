@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <!-- viewport-fit=cover lets the app draw under the notch; we pad with safe-area insets in CSS -->
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Plate Log</title>
+  <meta name="description" content="Personal food, calorie and deficit tracker">
+
+  <!-- iPhone "Add to Home Screen" settings -->
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Plate Log">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <meta name="theme-color" content="#1f4d3b">
+
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+
+  <!-- Fonts (free, Google Fonts). If offline before first load, system fonts are used instead. -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,600;12..96,700&family=Inter:wght@400;500;600&display=swap">
+
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <!-- Green band behind the iPhone status bar (clock/battery are white with black-translucent) -->
+  <div class="status-band" aria-hidden="true"></div>
+
+  <main id="app">
+
+    <!-- ============ TODAY ============ -->
+    <section id="view-today" class="view" aria-label="Today">
+      <header class="datebar">
+        <button class="icon-btn" id="prevDay" aria-label="Previous day">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+        </button>
+        <h1 id="dateTitle">Today</h1>
+        <button class="icon-btn" id="nextDay" aria-label="Next day">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>
+        </button>
+        <label class="icon-btn cal-btn" aria-label="Pick a date">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15.5" rx="3"/><path d="M3.5 10h17M8 3v4M16 3v4"/></svg>
+          <input type="date" id="dateInput" aria-label="Jump to date">
+        </label>
+      </header>
+
+      <div id="backupNag"></div>
+      <div class="hero" id="hero"></div>
+      <div class="card" id="macros"></div>
+
+      <div class="card" id="addCard">
+        <h2>Add food</h2>
+        <div class="search">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>
+          <input id="foodSearch" type="search" placeholder="Search your foods" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="search" aria-label="Search your foods">
+        </div>
+        <div id="suggest" class="suggest" hidden></div>
+        <div id="picked" class="picked" hidden>
+          <div class="picked-head">
+            <div>
+              <strong id="pickedName"></strong>
+              <small id="pickedPer"></small>
+            </div>
+            <button class="icon-btn sm" id="pickedClear" aria-label="Clear selection">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+            </button>
+          </div>
+          <div class="row2">
+            <label class="field"><span>Amount</span>
+              <div class="with-unit"><input id="qty" type="text" inputmode="decimal" autocomplete="off"><span id="qtyUnit">g</span></div>
+            </label>
+            <label class="field"><span>Meal</span><select id="meal"></select></label>
+          </div>
+          <div id="preview" class="preview"></div>
+          <button id="addBtn" class="btn primary block">Add to log</button>
+        </div>
+      </div>
+
+      <div class="card" id="activityCard">
+        <h2>Activity</h2>
+        <div class="row2">
+          <label class="field"><span>Steps</span>
+            <input id="steps" type="text" inputmode="numeric" autocomplete="off" placeholder="7,000">
+          </label>
+          <label class="field"><span>Other activity</span>
+            <div class="with-unit"><input id="other" type="text" inputmode="numeric" autocomplete="off" placeholder="0"><span>kcal</span></div>
+          </label>
+        </div>
+        <p class="hint" id="burnHint"></p>
+      </div>
+
+      <div id="meals"></div>
+    </section>
+
+    <!-- ============ HISTORY ============ -->
+    <section id="view-history" class="view" aria-label="History" hidden>
+      <header class="page-head"><h1>History</h1></header>
+      <div id="historyBody"></div>
+    </section>
+
+    <!-- ============ FOODS ============ -->
+    <section id="view-foods" class="view" aria-label="Foods" hidden>
+      <header class="page-head"><h1>Foods</h1></header>
+
+      <div class="card" id="foodFormCard">
+        <div class="card-head">
+          <h2 id="foodFormTitle">Add a food</h2>
+          <button type="button" class="btn ghost sm" id="foodFormCancel" hidden>Cancel edit</button>
+        </div>
+
+        <div class="scan-row">
+          <label class="btn soft">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8.5A2.5 2.5 0 016.5 6H8l1.5-2h5L16 6h1.5A2.5 2.5 0 0120 8.5v9a2.5 2.5 0 01-2.5 2.5h-11A2.5 2.5 0 014 17.5z"/><circle cx="12" cy="13" r="3.5"/></svg>
+            Take photo
+            <input type="file" accept="image/*" capture="environment" id="scanCam" class="vh">
+          </label>
+          <label class="btn soft">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="3"/><circle cx="9" cy="10" r="1.8"/><path d="M4 17l5-4.5 4 3.5 3-2.5 4 3.5"/></svg>
+            Choose photo
+            <input type="file" accept="image/*" id="scanPick" class="vh">
+          </label>
+        </div>
+        <p class="hint">Scan a nutrition label (French or English). Nothing is saved until you press Save.</p>
+        <div id="scanStatus" class="scan-status" aria-live="polite"></div>
+
+        <div class="scan-wrap" id="scanWrap">
+          <figure id="scanFig" class="scan-fig" hidden>
+            <img id="scanImg" alt="Photo of the label you scanned">
+            <figcaption>Tap photo to enlarge</figcaption>
+          </figure>
+
+          <form id="foodForm" novalidate autocomplete="off">
+            <label class="field"><span>Name</span><input id="fName" type="text" required placeholder="e.g. Oat flakes (Carrefour Bio)"></label>
+            <div class="row2">
+              <label class="field"><span>Unit</span>
+                <select id="fUnit">
+                  <option value="g">g</option><option value="ml">ml</option><option value="piece">piece</option>
+                </select>
+              </label>
+              <label class="field"><span>Values are per</span><input id="fPer" type="text" inputmode="decimal" value="100"></label>
+            </div>
+            <div class="grid3">
+              <label class="field"><span>Energy (kcal)</span><input id="fKcal" data-k="kcal" type="text" inputmode="decimal"></label>
+              <label class="field"><span><i class="dot d-p"></i>Protein g</span><input id="fP" data-k="p" type="text" inputmode="decimal"></label>
+              <label class="field"><span><i class="dot d-c"></i>Carbs g</span><input id="fC" data-k="c" type="text" inputmode="decimal"></label>
+              <label class="field"><span><i class="dot d-sug"></i>of which sugars g</span><input id="fSug" data-k="sug" type="text" inputmode="decimal" placeholder="unknown"></label>
+              <label class="field"><span><i class="dot d-f"></i>Fat g</span><input id="fF" data-k="f" type="text" inputmode="decimal"></label>
+              <label class="field"><span><i class="dot d-fib"></i>Fiber g</span><input id="fFib" data-k="fib" type="text" inputmode="decimal"></label>
+              <label class="field"><span><i class="dot d-salt"></i>Salt g</span><input id="fSalt" data-k="salt" type="text" inputmode="decimal" placeholder="unknown"></label>
+            </div>
+            <label class="field"><span>Note (optional)</span><input id="fNote" type="text" placeholder="e.g. 1 pot = 125 g"></label>
+            <label class="check"><input id="fEst" type="checkbox"> These values are an estimate (not from a label)</label>
+            <div id="foodWarnings" class="warnings" aria-live="polite"></div>
+            <button type="submit" class="btn primary block" id="foodSave">Save food</button>
+          </form>
+        </div>
+        <div id="savedActions"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h2>My library</h2><span class="muted" id="foodCount"></span></div>
+        <div class="search">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>
+          <input id="foodFilter" type="search" placeholder="Filter foods" autocomplete="off" aria-label="Filter foods">
+        </div>
+        <ul id="foodList" class="food-list"></ul>
+      </div>
+    </section>
+
+    <!-- ============ TARGETS & SETTINGS ============ -->
+    <section id="view-targets" class="view" aria-label="Targets" hidden>
+      <header class="page-head"><h1>Targets</h1></header>
+
+      <div class="card">
+        <h2>Energy model</h2>
+        <div class="grid3">
+          <label class="field"><span>Maintenance kcal</span><input id="sMaint" type="text" inputmode="numeric"></label>
+          <label class="field"><span>Assumed steps</span><input id="sSteps" type="text" inputmode="numeric"></label>
+          <label class="field"><span>kcal per step</span><input id="sPerStep" type="text" inputmode="decimal"></label>
+        </div>
+        <p class="hint">Burned = maintenance + (steps − assumed steps) × kcal per step + other activity.</p>
+      </div>
+
+      <div class="card">
+        <h2>Daily targets</h2>
+        <p class="hint">Each day uses the newest target that started on or before it. Sugars and salt are limits, not goals.</p>
+        <div id="targetTable" class="table-wrap"></div>
+      </div>
+
+      <div class="card">
+        <h2>Add a target</h2>
+        <form id="targetForm" novalidate>
+          <label class="field"><span>Starts on</span><input id="tFrom" type="date" required></label>
+          <div class="grid3">
+            <label class="field"><span>kcal</span><input id="tKcal" type="text" inputmode="numeric"></label>
+            <label class="field"><span><i class="dot d-p"></i>Protein g</span><input id="tP" type="text" inputmode="decimal"></label>
+            <label class="field"><span><i class="dot d-c"></i>Carbs g</span><input id="tC" type="text" inputmode="decimal"></label>
+            <label class="field"><span><i class="dot d-f"></i>Fat g</span><input id="tF" type="text" inputmode="decimal"></label>
+            <label class="field"><span><i class="dot d-fib"></i>Fiber g</span><input id="tFib" type="text" inputmode="decimal"></label>
+            <label class="field"><span><i class="dot d-sug"></i>Sugars limit g</span><input id="tSug" type="text" inputmode="decimal"></label>
+            <label class="field"><span><i class="dot d-salt"></i>Salt limit g</span><input id="tSalt" type="text" inputmode="decimal"></label>
+          </div>
+          <p class="form-msg" id="targetMsg" aria-live="polite"></p>
+          <button class="btn primary block" type="submit">Save target</button>
+        </form>
+      </div>
+
+      <div class="card" id="backupCard">
+        <h2>Settings · Backup</h2>
+        <p class="hint">Your data lives only on this phone. Safari can clear website data, so <strong>export a backup every week</strong> and keep it in Files or iCloud Drive.</p>
+        <p class="muted" id="lastExport"></p>
+        <div class="btn-row">
+          <button class="btn primary" id="exportBtn">Export backup</button>
+          <label class="btn soft">Import backup<input type="file" accept=".json,application/json" id="importFile" class="vh"></label>
+        </div>
+        <div id="importConfirm"></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Floating pill tab bar -->
+  <nav class="tabbar" aria-label="Main">
+    <button data-tab="today" aria-current="page">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3.5"/></svg><span>Today</span>
+    </button>
+    <button data-tab="history">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20V11M12 20V5M19 20v-6"/></svg><span>History</span>
+    </button>
+    <button data-tab="foods">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19c0-7 4.5-12.5 14-14-.5 9.5-6 14-13 14"/><path d="M5 19l7-7"/></svg><span>Foods</span>
+    </button>
+    <button data-tab="targets">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 4v3M12 17v3M4 12h3M17 12h3"/></svg><span>Targets</span>
+    </button>
+  </nav>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <div id="sheet"></div>
+
+  <script src="calc.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
