@@ -8,7 +8,9 @@
   // =====================================================================
   // 1. SETUP & STORAGE (localStorage, always inside try/catch)
   // =====================================================================
-  const MEALS = ['Breakfast', 'Morning snack', 'Lunch', 'Afternoon snack', 'Dinner', 'Evening snack', 'Other'];
+  // Order of meal cards on Today (older data uses the longer names, which still work).
+  const MEALS = ['Breakfast', 'Morning snack', 'Lunch', 'Afternoon snack', 'Snack', 'Dinner', 'Evening snack', 'Other'];
+  const BUILD_MEALS = ['Breakfast', 'Lunch', 'Dinner', 'Snack'];   // choices in "Build a meal"
   const KEY_DATA = 'plateLog.data';
   const KEY_META = 'plateLog.meta';   // app-only info (last export date, first-launch done)
 
@@ -17,12 +19,14 @@
       settings: {
         maintenance: 2629, baseSteps: 7000, kcalPerStep: 0.042,
         targets: [
-          { from: '2026-01-01', kcal: 2000, p: 140, c: 260, f: 50, fib: 30, sug: 50, salt: 6 },
-          { from: '2026-11-09', kcal: 1900, p: 120, c: 240, f: 50, fib: 25, sug: 50, salt: 6 }
+          { from: '2026-01-01', kcal: 2000, p: 140, c: 260, f: 50, fib: 30, sug: 15, salt: 6 },
+          { from: '2026-11-09', kcal: 1900, p: 120, c: 240, f: 50, fib: 25, sug: 15, salt: 6 }
         ]
       },
       products: [],
-      days: []
+      days: [],
+      templates: [],  // saved meals: { id, name, meal, items: [{ pid, qty }] }
+      version: 3
     };
   }
 
@@ -38,12 +42,22 @@
     d.settings.kcalPerStep = num(s.kcalPerStep, 0.042);
     if (Array.isArray(s.targets) && s.targets.length) d.settings.targets = s.targets.filter(t => t && t.from).map(t => ({ ...t }));
     d.settings.targets.sort(byFrom);
+    // Data format 3: the sugars limit changed from 50 g to 15 g. Older data/backups that still have
+    // the old 50 g default are moved to 15 g once; limits you set yourself later are left alone.
+    if (!(Number(raw.version) >= 3)) {
+      for (const t of d.settings.targets) if (Number(t.sug) === 50) t.sug = 15;
+    }
     d.products = raw.products.filter(p => p && p.id && p.name).map(p => ({ ...p }));
     d.days = raw.days
       .filter(x => x && /^\d{4}-\d\d-\d\d$/.test(x.date))
       .map(x => ({ ...x, steps: C.known(x.steps) ? Number(x.steps) : null, other: num(x.other, 0),
         entries: Array.isArray(x.entries) ? x.entries.map(e => ({ ...e })) : [] }))
       .sort(byDate);
+    d.templates = (Array.isArray(raw.templates) ? raw.templates : [])
+      .filter(t => t && t.id && t.name && Array.isArray(t.items))
+      .map(t => ({ id: t.id, name: String(t.name), meal: BUILD_MEALS.includes(t.meal) ? t.meal : 'Snack',
+        items: t.items.filter(i => i && i.pid && Number(i.qty) > 0).map(i => ({ pid: i.pid, qty: Number(i.qty) })) }));
+    d.version = 3;   // saved with the data, so the step above only ever runs once
     return d;
   }
   const byDate = (a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0);
@@ -53,7 +67,13 @@
     let raw = null;
     try { raw = localStorage.getItem(KEY_DATA); } catch (e) { console.error(e); return null; }
     if (!raw) return null;
-    try { return normalize(JSON.parse(raw)); }
+    try {
+      const parsed = JSON.parse(raw);
+      const d = normalize(parsed);
+      // Saved by an older version: store the updated data straight away (e.g. the new 15 g sugar limit)
+      if (!(Number(parsed.version) >= 3)) { try { localStorage.setItem(KEY_DATA, JSON.stringify(d)); } catch (e) { /* ignore */ } }
+      return d;
+    }
     catch (e) {
       console.error('Stored data unreadable', e);
       try { localStorage.setItem(KEY_DATA + '.broken', raw); } catch (_) { /* ignore */ }
@@ -76,8 +96,15 @@
   const ui = {
     tab: 'today',
     date: C.todayISO(),
-    pid: null,              // food picked in "Add food"
+    // "Build a meal" draft, kept in meta so it survives the app being closed
+    build: (meta.draft && Array.isArray(meta.draft.rows))
+      ? { meal: BUILD_MEALS.includes(meta.draft.meal) ? meta.draft.meal : defaultMeal(), rows: meta.draft.rows.filter(r => r && r.pid).map((r, i) => ({ key: 'r' + i, pid: r.pid, qty: String(r.qty == null ? '' : r.qty) })) }
+      : { meal: defaultMeal(), rows: [] },   // rows: [{ key, pid, qty: "text as typed" }]
+    naming: false,          // "Save as my usual…" name field showing
+    openMeals: new Set(),   // meal cards the user expanded
     confirmRemove: null,    // entry id waiting for Remove / Keep
+    confirmDeleteTpl: null,
+    renamingTpl: null,
     confirmDeleteFood: null,
     confirmDeleteTarget: null,
     editingPid: null,       // food being edited in Foods
@@ -120,11 +147,9 @@
   function defaultMeal() {
     const h = new Date().getHours() + new Date().getMinutes() / 60;
     if (h < 10.5) return 'Breakfast';
-    if (h < 12) return 'Morning snack';
-    if (h < 14.5) return 'Lunch';
-    if (h < 17.5) return 'Afternoon snack';
-    if (h < 21) return 'Dinner';
-    return 'Evening snack';
+    if (h >= 11.5 && h < 14.5) return 'Lunch';
+    if (h >= 18 && h < 21.5) return 'Dinner';
+    return 'Snack';
   }
 
   let toastTimer;
@@ -162,6 +187,7 @@
     renderMacros(t, s.totals);
     renderActivity(day);
     renderMeals(day);
+    renderBuilder();
   }
 
   function renderNag() {
@@ -169,8 +195,11 @@
     const hasData = data.days.some(d => d.entries.length);
     let daysSince = Infinity;
     if (meta.lastExport) daysSince = Math.floor((C.parseISO(C.todayISO()) - C.parseISO(meta.lastExport)) / 864e5);
-    if (!hasData || daysSince < 7) { el.innerHTML = ''; return; }
-    el.innerHTML = `<div class="nag"><div><strong>Time for a backup</strong><span>${meta.lastExport ? `Last export ${daysSince} days ago.` : 'No backup exported yet.'} Safari can clear website data.</span></div><button class="btn soft sm" data-act="export">Export</button></div>`;
+    // "Later" hides the reminder for 3 days
+    const snoozed = meta.nagSnoozedUntil && C.todayISO() < meta.nagSnoozedUntil;
+    if (!hasData || daysSince < 7 || snoozed) { el.innerHTML = ''; return; }
+    el.innerHTML = `<div class="nag"><div><strong>Time for a backup</strong><span>${meta.lastExport ? `Last export ${daysSince} days ago.` : 'No backup exported yet.'} Safari can clear website data.</span></div>
+      <div class="btn-row"><button class="btn soft sm" data-act="export">Export</button><button class="btn ghost sm" data-act="snooze">Later</button></div></div>`;
   }
 
   function renderHero(t, s) {
@@ -261,19 +290,25 @@
   function renderMeals(day) {
     const el = $('#meals');
     if (!day || !day.entries.length) {
-      el.innerHTML = `<div class="empty">Nothing logged ${ui.date === C.todayISO() ? 'today' : 'on this day'} yet. Search a food above to start.</div>`;
+      el.innerHTML = `<div class="empty card">Nothing logged ${ui.date === C.todayISO() ? 'today' : 'on this day'} yet. Build a meal below to start.</div>`;
       return;
     }
     const groups = {};
     for (const e of day.entries) (groups[e.meal] = groups[e.meal] || []).push(e);
     const order = MEALS.concat(Object.keys(groups).filter(m => !MEALS.includes(m)));
+    // <details> = a card that opens/closes when you tap its header. Closed unless you opened it.
     el.innerHTML = order.filter(m => groups[m]).map(meal => {
       const sub = C.dayTotals({ entries: groups[meal] });
-      return `<section class="card meal">
-        <header class="meal-head"><h3>${esc(meal)}</h3><span class="num">${fmtK(sub.kcal)} kcal</span></header>
+      const n = groups[meal].length;
+      return `<details class="card meal" data-meal="${esc(meal)}" ${ui.openMeals.has(meal) ? 'open' : ''}>
+        <summary class="meal-head">
+          <span class="meal-title"><h3>${esc(meal)}</h3><span class="muted">${n} ${n === 1 ? 'food' : 'foods'}</span></span>
+          <span class="meal-sum"><b class="num">${fmtK(sub.kcal)}</b> kcal · <b class="num">${fmtG(sub.p)}</b> g protein</span>
+          <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+        </summary>
         ${chips(sub, { sug: sub.sugUnknown, salt: sub.saltUnknown })}
         <ul class="rows">${groups[meal].map(foodRow).join('')}</ul>
-      </section>`;
+      </details>`;
     }).join('');
   }
 
@@ -355,48 +390,158 @@
     box.hidden = false;
   }
 
-  function pickProduct(pid) {
+  // ----- Build a meal -----
+  // The draft lives in ui.build: { meal, rows: [{ key, pid, qty }] }. Saved to meta so it survives closing the app.
+  function saveDraft() { meta.draft = { meal: ui.build.meal, rows: ui.build.rows.map(r => ({ pid: r.pid, qty: r.qty })) }; saveMeta(); }
+  function lastQty(pid) {
+    let last = null;
+    for (const d of data.days) for (const e of d.entries) if (e.pid === pid) last = e.qty; // days are oldest → newest
+    return last;
+  }
+  const shortUnit = u => (u === 'piece' ? 'pc' : u);
+  // Valid rows with their nutrient values (rows whose food was deleted or amount is empty are skipped)
+  function buildItems() {
+    return ui.build.rows.map(r => {
+      const p = productById(r.pid), q = parseNum(r.qty);
+      return { r, p, q, v: p && q > 0 ? C.entryValues(p, q) : null };
+    });
+  }
+  function dateLabel() { return ui.date === C.todayISO() ? 'today' : fmtDate(ui.date); }
+
+  function addRow(pid) {
     const p = productById(pid);
     if (!p) return;
-    ui.pid = pid;
     $('#suggest').hidden = true;
     $('#foodSearch').value = '';
-    $('#picked').hidden = false;
-    $('#pickedName').textContent = p.name;
-    $('#pickedPer').textContent = `per ${nf1.format(p.per)} ${unitLabel(p.per, p.unit)}: ${fmtK(p.kcal)} kcal`;
-    $('#qtyUnit').textContent = p.unit === 'piece' ? 'pc' : p.unit;
-    // Default amount: the last amount you logged of this food, otherwise its "per" amount.
-    let last = null;
-    for (const d of data.days) for (const e of d.entries) if (e.pid === pid) last = e.qty;
-    $('#qty').value = last != null ? String(last) : String(p.per);
-    $('#meal').value = defaultMeal();
-    renderPreview();
+    let row = ui.build.rows.find(r => r.pid === pid);
+    if (!row) {
+      const last = lastQty(pid);
+      row = { key: newId('r'), pid, qty: String(last != null ? last : p.per) };
+      ui.build.rows.push(row);
+      saveDraft();
+      renderBuilder();
+    }
+    const input = $(`#bRows [data-key="${row.key}"] input`);
+    if (input) { input.focus({ preventScroll: true }); input.select(); input.scrollIntoView({ block: 'nearest', behavior: reduceMotion() ? 'auto' : 'smooth' }); }
   }
-  function clearPick() {
-    ui.pid = null;
-    $('#picked').hidden = true;
-    $('#foodSearch').value = '';
+
+  function builderRow(it) {
+    const { r, p, v } = it;
+    if (!p) {
+      return `<li class="b-row missing" data-key="${r.key}"><div class="b-top"><div class="b-name muted">A food that was deleted from your library</div>
+        <button class="icon-btn sm" data-act="b-remove" aria-label="Remove row"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div></li>`;
+    }
+    return `<li class="b-row" data-key="${r.key}">
+      <div class="b-top">
+        <div class="b-name">${esc(p.name)}${p.est ? ' <span class="tag est">estimate</span>' : ''}</div>
+        <button class="icon-btn sm" data-act="b-remove" aria-label="Remove ${esc(p.name)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      </div>
+      <div class="b-mid">
+        <div class="with-unit b-qty"><input type="text" inputmode="decimal" autocomplete="off" value="${esc(r.qty)}" aria-label="Amount of ${esc(p.name)} in ${esc(p.unit)}"><span>${esc(shortUnit(p.unit))}</span></div>
+        <div class="b-kcal num">${v ? fmtK(v.kcal) : '–'}<small> kcal</small></div>
+      </div>
+      <div class="b-chips">${v ? chips(v) : '<div class="chips"><span class="muted">Enter an amount</span></div>'}</div>
+    </li>`;
   }
-  function renderPreview() {
-    const p = productById(ui.pid);
-    const q = parseNum($('#qty').value);
-    const btn = $('#addBtn');
-    if (!p || !(q > 0)) { $('#preview').innerHTML = '<span class="muted">Enter an amount</span>'; btn.disabled = true; return; }
-    const v = C.entryValues(p, q);
-    btn.disabled = false;
-    $('#preview').innerHTML = `<div class="pv-kcal"><strong class="num">${fmtK(v.kcal)}</strong> kcal</div>${chips(v)}`;
+
+  function renderBuilder() {
+    document.querySelectorAll('#bMeal button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.meal === ui.build.meal)));
+    renderTplChips();
+    const items = buildItems();
+    $('#bRows').innerHTML = items.length ? items.map(builderRow).join('')
+      : '<li class="b-empty">Search your foods or tap a saved meal. Each food you pick becomes a row here.</li>';
+    renderBuilderFoot();
   }
-  function addEntry() {
-    const p = productById(ui.pid);
-    const q = parseNum($('#qty').value);
-    if (!p || !(q > 0)) return;
-    const v = C.entryValues(p, q);
-    const entry = { id: newId('e'), meal: $('#meal').value, pid: p.id, name: p.name, qty: q, unit: p.unit,
-      kcal: v.kcal, p: v.p, c: v.c, sug: v.sug, f: v.f, fib: v.fib, salt: v.salt, note: '', est: !!p.est };
-    ensureDay(ui.date).entries.push(entry);
-    if (save()) toast(`Added ${p.name} · ${fmtK(v.kcal)} kcal`);
-    clearPick();
+
+  // Bottom of the panel: meal total, what's left of today's targets afterwards, the buttons.
+  function renderBuilderFoot() {
+    const items = buildItems().filter(i => i.v);
+    const meal = ui.build.meal;
+    if (!ui.build.rows.length) { $('#bFoot').innerHTML = ''; return; }
+    const tot = C.dayTotals({ entries: items.map(i => i.v) });
+    const day = getDay(ui.date);
+    const after = C.dayTotals({ entries: ((day && day.entries) || []).concat(items.map(i => i.v)) });
+    const t = C.targetFor(data.settings, ui.date);
+    const leftItem = (label, k, kind, unit) => {
+      const v = after[k], target = t[k];
+      const r = x => (k === 'kcal' ? C.r0(x) : k === 'salt' ? C.r2(x) : C.r1(x));
+      const f = x => (k === 'kcal' ? fmtK(x) : fmtG(x, k));
+      let txt, cls = '';
+      if (kind === 'min' && v >= target) { txt = 'reached'; cls = 'ok'; }
+      else if (v > target) { txt = `over by ${f(r(v - target))} ${unit}`; cls = 'over'; }
+      else txt = `${f(r(target - v))} ${unit} left`;
+      const inc = (k === 'sug' && after.sugUnknown) || (k === 'salt' && after.saltUnknown);
+      return `<li class="${cls}"><span><i class="dot d-${k}"></i>${label}</span><b class="num">${txt}</b>${inc ? '<span class="tag inc">incomplete</span>' : ''}</li>`;
+    };
+    $('#bFoot').innerHTML = `
+      <div class="b-total">
+        <div class="b-total-head"><span>${esc(meal)} total</span><strong class="num">${fmtK(tot.kcal)}<small> kcal</small></strong></div>
+        ${chips(tot, { sug: tot.sugUnknown, salt: tot.saltUnknown })}
+      </div>
+      <div class="b-after">
+        <div class="b-after-head">Left for ${dateLabel()} after this meal</div>
+        <ul>
+          <li class="${after.kcal > t.kcal ? 'over' : ''}"><span><i class="dot d-kcal"></i>Calories</span><b class="num">${after.kcal > t.kcal ? `over by ${fmtK(after.kcal - t.kcal)} kcal` : `${fmtK(t.kcal - after.kcal)} kcal left`}</b></li>
+          ${leftItem('Protein', 'p', 'min', 'g')}${leftItem('Carbs', 'c', 'max', 'g')}${leftItem('Sugars', 'sug', 'max', 'g')}
+          ${leftItem('Fat', 'f', 'max', 'g')}${leftItem('Fiber', 'fib', 'min', 'g')}${leftItem('Salt', 'salt', 'max', 'g')}
+        </ul>
+      </div>
+      <button class="btn primary block" data-act="b-add" ${items.length ? '' : 'disabled'}>Add ${esc(meal)} to ${dateLabel()}</button>
+      ${ui.naming ? `
+        <form class="tpl-form" id="tplForm">
+          <label class="field"><span>Name for this meal</span><input id="tplName" type="text" maxlength="40" value="${esc('My ' + meal.toLowerCase())}"></label>
+          <div class="btn-row"><button class="btn soft sm" type="submit">Save meal</button><button class="btn ghost sm" type="button" data-act="tpl-cancel">Cancel</button></div>
+        </form>`
+      : `<div class="b-secondary"><button class="btn ghost sm" data-act="tpl-ask" ${items.length ? '' : 'disabled'}>Save as my usual ${esc(meal.toLowerCase())}</button><button class="btn ghost sm" data-act="b-clear">Clear</button></div>`}`;
+  }
+
+  function addBuiltMeal() {
+    const items = buildItems().filter(i => i.v);
+    if (!items.length) return;
+    const meal = ui.build.meal;
+    const day = ensureDay(ui.date);
+    let kcal = 0;
+    for (const { p, q, v } of items) {
+      day.entries.push({ id: newId('e'), meal, pid: p.id, name: p.name, qty: q, unit: p.unit,
+        kcal: v.kcal, p: v.p, c: v.c, sug: v.sug, f: v.f, fib: v.fib, salt: v.salt, note: '', est: !!p.est });
+      kcal += v.kcal;
+    }
+    if (!save()) return;
+    toast(`${meal} added · ${fmtK(kcal)} kcal`);
+    ui.build.rows = []; ui.naming = false;
+    saveDraft();
     renderToday();
+  }
+
+  // ----- Saved meals (templates) -----
+  function renderTplChips() {
+    const list = data.templates.slice().sort((a, b) => (a.meal === ui.build.meal ? -1 : 0) - (b.meal === ui.build.meal ? -1 : 0) || a.name.localeCompare(b.name));
+    $('#tplChips').innerHTML = list.length
+      ? `<span class="tpl-label">Saved meals</span>` + list.map(t => `<button type="button" class="tpl-chip" data-tpl="${esc(t.id)}">${esc(t.name)}</button>`).join('')
+      : '';
+  }
+  function loadTemplate(id) {
+    const t = data.templates.find(x => x.id === id);
+    if (!t) return;
+    const missing = t.items.filter(i => !productById(i.pid)).length;
+    ui.build.meal = t.meal;
+    ui.build.rows = t.items.filter(i => productById(i.pid)).map(i => ({ key: newId('r'), pid: i.pid, qty: String(i.qty) }));
+    ui.naming = false;
+    saveDraft();
+    renderBuilder();
+    toast(missing ? `${t.name} loaded · ${missing} deleted food skipped` : `${t.name} loaded`);
+  }
+  function saveTemplate(name) {
+    name = name.trim();
+    if (!name) { toast('Please give the meal a name'); return; }
+    const items = buildItems().filter(i => i.v).map(i => ({ pid: i.p.id, qty: i.q }));
+    if (!items.length) return;
+    const existing = data.templates.find(t => t.name.toLowerCase() === name.toLowerCase());
+    if (existing) Object.assign(existing, { meal: ui.build.meal, items });
+    else data.templates.push({ id: newId('m'), name, meal: ui.build.meal, items });
+    ui.naming = false;
+    if (save()) toast(existing ? `Updated “${name}”` : `Saved “${name}”`);
+    renderBuilder();
   }
 
   function saveActivity(which) {
@@ -408,7 +553,9 @@
       day.other = parseInt0($('#other').value) || 0;
       if (save()) toast('Activity saved');
     }
-    renderToday();
+    // Only the summary depends on activity; leave the meal builder alone so a tap there isn't lost.
+    renderHero(C.targetFor(data.settings, ui.date), C.daySummary(data.settings, day));
+    renderActivity(day);
   }
 
   function goToDate(iso) { ui.date = iso; ui.confirmRemove = null; renderToday(); }
@@ -479,7 +626,37 @@
   // =====================================================================
   const F = { kcal: '#fKcal', p: '#fP', c: '#fC', sug: '#fSug', f: '#fF', fib: '#fFib', salt: '#fSalt' };
 
+  // Saved meals list in Foods: rename (inline field) and delete (inline confirm)
+  function renderTemplates() {
+    const list = data.templates.slice().sort((a, b) => a.name.localeCompare(b.name));
+    $('#tplCount').textContent = list.length ? `${list.length} saved` : '';
+    $('#tplList').innerHTML = list.length ? list.map(t => {
+      const known = t.items.map(i => ({ i, p: productById(i.pid) }));
+      const kcal = known.reduce((s, x) => s + (x.p ? C.entryValues(x.p, x.i.qty).kcal : 0), 0);
+      const names = known.map(x => (x.p ? x.p.name : 'deleted food')).join(', ');
+      if (ui.confirmDeleteTpl === t.id) {
+        return `<li class="food-item confirming" data-tid="${esc(t.id)}"><span>Delete saved meal <b>${esc(t.name)}</b>? Your log isn't affected.</span>
+          <span class="btn-row"><button class="btn danger sm" data-act="tpl-del">Delete</button><button class="btn ghost sm" data-act="tpl-keep">Keep</button></span></li>`;
+      }
+      if (ui.renamingTpl === t.id) {
+        return `<li class="food-item" data-tid="${esc(t.id)}"><form class="tpl-rename">
+          <label class="field"><span>New name</span><input type="text" maxlength="40" value="${esc(t.name)}"></label>
+          <div class="btn-row"><button class="btn soft sm" type="submit">Save name</button><button class="btn ghost sm" type="button" data-act="tpl-rename-cancel">Cancel</button></div>
+        </form></li>`;
+      }
+      return `<li class="food-item" data-tid="${esc(t.id)}">
+        <div class="fi-top"><div class="fi-name">${esc(t.name)} <span class="tag label">${esc(t.meal)}</span></div><div class="fi-kcal num">${fmtK(kcal)}<small> kcal</small></div></div>
+        <div class="fi-per muted">${t.items.length} ${t.items.length === 1 ? 'food' : 'foods'} · ${esc(names)}</div>
+        <div class="btn-row fi-actions">
+          <button class="btn ghost sm" data-act="tpl-rename">Rename</button>
+          <button class="btn ghost sm danger-text" data-act="tpl-ask-del">Delete</button>
+        </div>
+      </li>`;
+    }).join('') : '<li class="empty">No saved meals yet. On Today, build a meal and tap “Save as my usual…”.</li>';
+  }
+
   function renderFoods() {
+    renderTemplates();
     const q = $('#foodFilter').value.trim();
     const words = deaccent(q).split(/\s+/).filter(Boolean);
     const list = data.products
@@ -602,9 +779,8 @@
   function logNow(pid) {
     $('#savedActions').innerHTML = '';
     switchTab('today');
-    pickProduct(pid);
-    $('#addCard').scrollIntoView({ behavior: reduceMotion() ? 'auto' : 'smooth', block: 'start' });
-    setTimeout(() => { $('#qty').focus(); $('#qty').select(); }, 250);
+    $('#builder').scrollIntoView({ behavior: 'auto', block: 'start' });
+    addRow(pid);   // adds the food as a row in "Build a meal" and focuses its amount
   }
 
   // ----- Label scanning with Tesseract.js (free, runs on the phone) -----
@@ -623,47 +799,81 @@
     }
     return tessLoading;
   }
+  // Remembers that the reader was downloaded once (after that it comes from the phone's cache).
+  const OCR_READY_KEY = 'plateLog.ocrReady';
+  const ocrDownloaded = () => { try { return localStorage.getItem(OCR_READY_KEY) === '1'; } catch (e) { return false; } };
   function getWorker() {
     if (!workerPromise) {
+      const first = !ocrDownloaded();
       workerPromise = Tesseract.createWorker(['fra', 'eng'], 1, {
         logger: m => {
-          if (m.status && typeof m.progress === 'number') {
-            const what = /recogn/.test(m.status) ? 'Reading label' : 'Preparing reader (first time ≈ 10 MB)';
-            setScanStatus(`${what}… ${Math.round(m.progress * 100)}%`, 'busy');
-          }
+          if (!m.status || typeof m.progress !== 'number') return;
+          if (/recogn/.test(m.status)) setScanStatus('Reading label…', 'busy', m.progress);
+          else setScanStatus(first ? 'Downloading the label reader (first time only)…' : 'Starting the label reader…', 'busy', m.progress);
         }
-      }).catch(e => { workerPromise = null; throw e; });
+      }).then(async w => {
+        // Mode 6 = "one block of text": keeps each table row on one line, which is what the parser needs.
+        await w.setParameters({ tessedit_pageseg_mode: '6', preserve_interword_spaces: '1' });
+        try { localStorage.setItem(OCR_READY_KEY, '1'); } catch (e) { /* ignore */ }
+        return w;
+      })
+        .catch(e => { workerPromise = null; throw e; });
     }
     return workerPromise;
   }
-  // Shrinks big phone photos and boosts contrast, which makes OCR faster and more accurate.
-  function prepImage(file) {
+
+  // Loads the photo the right way up. createImageBitmap reads the EXIF rotation; <img> is the fallback.
+  async function decodePhoto(file) {
+    if (window.createImageBitmap) {
+      try { return await createImageBitmap(file, { imageOrientation: 'from-image' }); } catch (e) { /* fall back */ }
+    }
     return new Promise((resolve, reject) => {
       const img = new Image();
       const url = URL.createObjectURL(file);
-      img.onload = () => {
-        const max = 2000;
-        const scale = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
-        const cv = document.createElement('canvas');
-        cv.width = Math.round(img.naturalWidth * scale);
-        cv.height = Math.round(img.naturalHeight * scale);
-        const ctx = cv.getContext('2d');
-        ctx.drawImage(img, 0, 0, cv.width, cv.height);
-        const id = ctx.getImageData(0, 0, cv.width, cv.height), px = id.data;
-        for (let i = 0; i < px.length; i += 4) {
-          let g = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
-          g = Math.max(0, Math.min(255, (g - 128) * 1.35 + 128));
-          px[i] = px[i + 1] = px[i + 2] = g;
-        }
-        ctx.putImageData(id, 0, 0);
-        URL.revokeObjectURL(url);
-        resolve(cv);
-      };
-      img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('This photo could not be opened.')); };
+      img.onload = () => { URL.revokeObjectURL(url); resolve(img); };
+      img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('This photo could not be opened (try a screenshot or JPEG).')); };
       img.src = url;
     });
   }
-  function setScanStatus(text, cls) { $('#scanStatus').innerHTML = text ? `<p class="${cls || ''}">${text}</p>` : ''; }
+  // Big iPhone photos (often HEIC, 12–48 MP) → max 2000 px, greyscale, auto-contrast, then JPEG.
+  async function prepImage(file) {
+    const src = await decodePhoto(file);
+    const w0 = src.width || src.naturalWidth, h0 = src.height || src.naturalHeight;
+    const scale = Math.min(1, 2000 / Math.max(w0, h0));
+    const cv = document.createElement('canvas');
+    cv.width = Math.round(w0 * scale);
+    cv.height = Math.round(h0 * scale);
+    const ctx = cv.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(src, 0, 0, cv.width, cv.height);
+    if (src.close) src.close();
+    const id = ctx.getImageData(0, 0, cv.width, cv.height), px = id.data;
+    // 1) greyscale + histogram
+    const hist = new Uint32Array(256);
+    for (let i = 0; i < px.length; i += 4) {
+      const g = (0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2]) | 0;
+      px[i] = g; hist[g]++;
+    }
+    // 2) stretch so the darkest 1% becomes black and the brightest 1% white
+    const total = px.length / 4;
+    let lo = 0, hi = 255, acc = 0;
+    while (lo < 255 && (acc += hist[lo]) < total * 0.01) lo++;
+    acc = 0;
+    while (hi > 0 && (acc += hist[hi]) < total * 0.01) hi--;
+    const span = Math.max(1, hi - lo);
+    for (let i = 0; i < px.length; i += 4) {
+      const g = Math.max(0, Math.min(255, ((px[i] - lo) * 255) / span));
+      px[i] = px[i + 1] = px[i + 2] = g;
+    }
+    ctx.putImageData(id, 0, 0);
+    // 3) JPEG for the reader
+    return new Promise(resolve => cv.toBlob(b => resolve(b || cv), 'image/jpeg', 0.92));
+  }
+  // Status line under the scan buttons, with an optional progress bar (0–1).
+  function setScanStatus(text, cls, progress) {
+    const bar = typeof progress === 'number'
+      ? `<span class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(progress * 100)}"><i style="width:${Math.round(progress * 100)}%"></i></span>` : '';
+    $('#scanStatus').innerHTML = text ? `<p class="${cls || ''}">${text}${bar}</p>` : '';
+  }
 
   async function handleScan(file) {
     if (!file) return;
@@ -675,13 +885,13 @@
     img.src = img.dataset.url;
     $('#scanFig').hidden = false;
     $('#scanWrap').classList.add('has-photo');
-    setScanStatus('Loading label reader…', 'busy');
+    setScanStatus(ocrDownloaded() ? 'Starting the label reader…' : 'Downloading the label reader (first time only)…', 'busy', 0);
     try {
       await loadTesseract();
-      const canvas = await prepImage(file);
+      const image = await prepImage(file);
       const worker = await getWorker();
-      setScanStatus('Reading label…', 'busy');
-      const { data: { text } } = await worker.recognize(canvas);
+      setScanStatus('Reading label…', 'busy', 0);
+      const { data: { text } } = await worker.recognize(image);
       const res = C.parseLabel(text);
       fillFromScan(res, text);
     } catch (e) {
@@ -743,7 +953,20 @@
       $('#tFib').value = cur.fib; $('#tSug').value = cur.sug; $('#tSalt').value = cur.salt;
     }
     $('#lastExport').textContent = meta.lastExport ? `Last export: ${fmtDate(meta.lastExport, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })}` : 'No backup exported yet.';
+    renderStorageStatus();
     renderImportConfirm();
+  }
+
+  let storageState = 'checking';
+  function renderStorageStatus() {
+    const txt = {
+      checking: 'Storage: checking…',
+      persistent: '✓ Storage is persistent: the browser has agreed not to clear your data automatically.',
+      'not-persistent': 'Storage is not persistent: the browser may clear it if the phone runs low on space. Keep exporting backups.',
+      unknown: 'Storage: this browser doesn’t say whether your data is protected. Keep exporting backups.'
+    }[storageState];
+    $('#storageStatus').textContent = txt;
+    $('#storageStatus').className = storageState === 'persistent' ? 'ok-text' : 'muted';
   }
 
   function saveSetting(sel, key, isInt) {
@@ -770,7 +993,7 @@
   }
 
   function backupObject() {
-    return { app: 'Plate Log', version: 2, exported: C.todayISO(), settings: data.settings, products: data.products, days: data.days };
+    return { app: 'Plate Log', version: 3, exported: C.todayISO(), settings: data.settings, products: data.products, days: data.days, templates: data.templates };
   }
   function markExported() { meta.lastExport = C.todayISO(); saveMeta(); renderNag(); if (ui.tab === 'targets') renderTargets(); }
   async function exportBackup() {
@@ -805,7 +1028,8 @@
   }
   function describe(d) {
     const n = d.days.filter(x => x.entries.length).length;
-    return `${d.products.length} foods and ${n} logged days`;
+    const m = (d.templates || []).length;
+    return `${d.products.length} foods, ${n} logged days${m ? ` and ${m} saved meals` : ''}`;
   }
   function renderImportConfirm() {
     const el = $('#importConfirm');
@@ -817,7 +1041,7 @@
     data = d;
     meta.setupDone = true; saveMeta();
     save();
-    ui.pendingImport = null; ui.pid = null;
+    ui.pendingImport = null;
     renderAll();
     toast(`Imported ${describe(d)}`);
   }
@@ -886,25 +1110,58 @@
     $('#nextDay').addEventListener('click', () => goToDate(C.addDays(ui.date, 1)));
     $('#dateInput').addEventListener('change', e => { if (e.target.value) goToDate(e.target.value); });
 
-    // Meals
-    $('#meal').innerHTML = MEALS.map(m => `<option>${m}</option>`).join('');
-
-    // Search & add
+    // ----- Build a meal -----
+    $('#bMeal').addEventListener('click', e => {
+      const b = e.target.closest('[data-meal]'); if (!b) return;
+      ui.build.meal = b.dataset.meal; ui.naming = false;
+      saveDraft(); renderBuilder();
+    });
+    $('#tplChips').addEventListener('click', e => { const b = e.target.closest('[data-tpl]'); if (b) loadTemplate(b.dataset.tpl); });
     const search = $('#foodSearch');
     search.addEventListener('focus', renderSuggest);
     search.addEventListener('input', renderSuggest);
     search.addEventListener('keydown', e => {
-      if (e.key === 'Enter') { const first = $('#suggest .sug-item'); if (first) { e.preventDefault(); pickProduct(first.dataset.pid); $('#qty').focus(); } }
+      if (e.key === 'Enter') { const first = $('#suggest .sug-item'); if (first) { e.preventDefault(); addRow(first.dataset.pid); } }
       if (e.key === 'Escape') { $('#suggest').hidden = true; search.blur(); }
     });
     // pointerdown + preventDefault keeps the list open while tapping it (no blur first)
     $('#suggest').addEventListener('pointerdown', e => { if (e.target.closest('.sug-item')) e.preventDefault(); });
-    $('#suggest').addEventListener('click', e => { const b = e.target.closest('.sug-item'); if (b) { pickProduct(b.dataset.pid); $('#qty').focus(); $('#qty').select(); } });
+    $('#suggest').addEventListener('click', e => { const b = e.target.closest('.sug-item'); if (b) addRow(b.dataset.pid); });
     search.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== search) $('#suggest').hidden = true; }, 150));
-    $('#pickedClear').addEventListener('click', clearPick);
-    $('#qty').addEventListener('input', renderPreview);
-    $('#qty').addEventListener('keydown', e => { if (e.key === 'Enter') addEntry(); });
-    $('#addBtn').addEventListener('click', addEntry);
+    // Typing an amount updates only that row and the totals (so the keyboard stays open)
+    $('#bRows').addEventListener('input', e => {
+      const li = e.target.closest('[data-key]'); if (!li) return;
+      const row = ui.build.rows.find(r => r.key === li.dataset.key); if (!row) return;
+      row.qty = e.target.value;
+      saveDraft();
+      const it = buildItems().find(i => i.r === row);
+      li.querySelector('.b-kcal').innerHTML = `${it.v ? fmtK(it.v.kcal) : '–'}<small> kcal</small>`;
+      li.querySelector('.b-chips').innerHTML = it.v ? chips(it.v) : '<div class="chips"><span class="muted">Enter an amount</span></div>';
+      renderBuilderFoot();
+    });
+    $('#bRows').addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.matches('input')) e.target.blur(); });
+    $('#bRows').addEventListener('click', e => {
+      const b = e.target.closest('[data-act="b-remove"]'); if (!b) return;
+      const key = b.closest('[data-key]').dataset.key;
+      ui.build.rows = ui.build.rows.filter(r => r.key !== key);
+      if (!ui.build.rows.length) ui.naming = false;
+      saveDraft(); renderBuilder();
+    });
+    $('#bFoot').addEventListener('click', e => {
+      const b = e.target.closest('[data-act]'); if (!b) return;
+      const act = b.dataset.act;
+      if (act === 'b-add') addBuiltMeal();
+      if (act === 'b-clear') { ui.build.rows = []; ui.naming = false; saveDraft(); renderBuilder(); }
+      if (act === 'tpl-ask') { ui.naming = true; renderBuilderFoot(); const n = $('#tplName'); n.focus(); n.select(); }
+      if (act === 'tpl-cancel') { ui.naming = false; renderBuilderFoot(); }
+    });
+    $('#bFoot').addEventListener('submit', e => { e.preventDefault(); saveTemplate($('#tplName').value); });
+
+    // Logged meal cards: remember which ones are open
+    $('#meals').addEventListener('toggle', e => {
+      const d = e.target.closest('details[data-meal]'); if (!d) return;
+      if (d.open) ui.openMeals.add(d.dataset.meal); else ui.openMeals.delete(d.dataset.meal);
+    }, true);
 
     // Activity (save on change)
     $('#steps').addEventListener('change', () => saveActivity('steps'));
@@ -925,12 +1182,48 @@
       }
       renderToday();
     });
-    $('#backupNag').addEventListener('click', e => { if (e.target.closest('[data-act="export"]')) exportBackup(); });
+    $('#backupNag').addEventListener('click', e => {
+      if (e.target.closest('[data-act="export"]')) exportBackup();
+      if (e.target.closest('[data-act="snooze"]')) { meta.nagSnoozedUntil = C.addDays(C.todayISO(), 3); saveMeta(); renderNag(); toast('Reminder hidden for 3 days'); }
+    });
+    $('#installClose').addEventListener('click', () => {
+      $('#installBanner').hidden = true;
+      try { localStorage.setItem('plateLog.installDismissed', '1'); } catch (e) { /* ignore */ }
+    });
 
     // History: tap a day (or a bar) to open it in Today
     const openDay = el => { if (el) { ui.date = el.dataset.date; switchTab('today'); } };
     $('#historyBody').addEventListener('click', e => openDay(e.target.closest('[data-date]')));
     $('#historyBody').addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { const r = e.target.closest('tr[data-date]'); if (r) { e.preventDefault(); openDay(r); } } });
+
+    // Saved meals (Foods tab)
+    $('#tplList').addEventListener('click', e => {
+      const b = e.target.closest('[data-act]'); if (!b) return;
+      const id = b.closest('[data-tid]').dataset.tid;
+      const act = b.dataset.act;
+      if (act === 'tpl-rename') { ui.renamingTpl = id; ui.confirmDeleteTpl = null; }
+      if (act === 'tpl-rename-cancel') ui.renamingTpl = null;
+      if (act === 'tpl-ask-del') { ui.confirmDeleteTpl = id; ui.renamingTpl = null; }
+      if (act === 'tpl-keep') ui.confirmDeleteTpl = null;
+      if (act === 'tpl-del') {
+        const t = data.templates.find(x => x.id === id);
+        data.templates = data.templates.filter(x => x.id !== id);
+        ui.confirmDeleteTpl = null;
+        if (save()) toast(`Deleted “${t ? t.name : 'meal'}”`);
+      }
+      renderTemplates();
+      if (act === 'tpl-rename') { const i = $(`#tplList [data-tid="${id}"] input`); i.focus(); i.select(); }
+    });
+    $('#tplList').addEventListener('submit', e => {
+      e.preventDefault();
+      const id = e.target.closest('[data-tid]').dataset.tid;
+      const name = e.target.querySelector('input').value.trim();
+      if (!name) { toast('Please enter a name'); return; }
+      const t = data.templates.find(x => x.id === id);
+      if (t) { t.name = name; if (save()) toast(`Renamed to “${name}”`); }
+      ui.renamingTpl = null;
+      renderTemplates();
+    });
 
     // Foods
     $('#foodFilter').addEventListener('input', renderFoods);
@@ -1007,11 +1300,52 @@
   renderToday();
   if (firstLaunch) showWelcome();
 
-  // Ask the browser to keep our data (helps against automatic clearing; may be ignored).
-  try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) { /* ignore */ }
+  // ----- Installed or not? -----
+  // navigator.standalone is iPhone-only; display-mode works on other browsers.
+  const isInstalled = () => window.navigator.standalone === true || window.matchMedia('(display-mode: standalone)').matches;
+  const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  let installDismissed = false;
+  try { installDismissed = localStorage.getItem('plateLog.installDismissed') === '1'; } catch (e) { /* ignore */ }
+  if (isIOS && !isInstalled() && !installDismissed) $('#installBanner').hidden = false;
 
-  // Offline support
+  // ----- Keep data safe: ask the browser not to clear our storage, and remember the answer -----
+  async function checkPersistence() {
+    if (!navigator.storage || !navigator.storage.persisted) { storageState = 'unknown'; return; }
+    try {
+      let ok = await navigator.storage.persisted();
+      if (!ok && navigator.storage.persist) ok = await navigator.storage.persist();
+      storageState = ok ? 'persistent' : 'not-persistent';
+    } catch (e) { storageState = 'unknown'; }
+    if (ui.tab === 'targets') renderStorageStatus();
+  }
+  checkPersistence();
+
+  // ----- Offline support & updates -----
+  // A new version (new VERSION in service-worker.js) downloads in the background and waits.
+  // We then show "New version ready — tap to update"; tapping tells it to take over, and we reload.
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
-    window.addEventListener('load', () => navigator.serviceWorker.register('service-worker.js').catch(e => console.warn('SW failed', e)));
+    let reloading = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (!reloading) { reloading = true; location.reload(); } });
+    const showUpdate = worker => {
+      const bar = $('#updateBar');
+      bar.hidden = false;
+      bar.onclick = () => { bar.textContent = 'Updating…'; worker.postMessage({ type: 'SKIP_WAITING' }); };
+    };
+    window.addEventListener('load', async () => {
+      try {
+        const reg = await navigator.serviceWorker.register('service-worker.js');
+        if (reg.waiting && navigator.serviceWorker.controller) showUpdate(reg.waiting);
+        reg.addEventListener('updatefound', () => {
+          const nw = reg.installing;
+          if (!nw) return;
+          nw.addEventListener('statechange', () => {
+            // "installed" while another version is running = an update is waiting
+            if (nw.state === 'installed' && navigator.serviceWorker.controller) showUpdate(nw);
+          });
+        });
+        // iPhone apps can stay open for days: look for updates whenever the app comes back to the front.
+        document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') reg.update().catch(() => {}); });
+      } catch (e) { console.warn('Service worker failed', e); }
+    });
   }
 })();

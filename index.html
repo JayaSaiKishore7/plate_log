@@ -12,8 +12,23 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Plate Log">
-  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
-  <meta name="theme-color" content="#1f4d3b">
+  <link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png">
+  <meta name="theme-color" content="#1f4d3b" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0e1311" media="(prefers-color-scheme: dark)">
+
+  <!-- Launch screens (splash) shown while the installed app starts. One per iPhone screen size. -->
+  <link rel="apple-touch-startup-image" media="(device-width: 440px) and (device-height: 956px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)" href="splash/splash-1320x2868.png">
+  <link rel="apple-touch-startup-image" media="(device-width: 402px) and (device-height: 874px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)" href="splash/splash-1206x2622.png">
+  <link rel="apple-touch-startup-image" media="(device-width: 430px) and (device-height: 932px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)" href="splash/splash-1290x2796.png">
+  <link rel="apple-touch-startup-image" media="(device-width: 393px) and (device-height: 852px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)" href="splash/splash-1179x2556.png">
+  <link rel="apple-touch-startup-image" media="(device-width: 428px) and (device-height: 926px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)" href="splash/splash-1284x2778.png">
+  <link rel="apple-touch-startup-image" media="(device-width: 390px) and (device-height: 844px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)" href="splash/splash-1170x2532.png">
+  <link rel="apple-touch-startup-image" media="(device-width: 375px) and (device-height: 812px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)" href="splash/splash-1125x2436.png">
+  <link rel="apple-touch-startup-image" media="(device-width: 414px) and (device-height: 896px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)" href="splash/splash-1242x2688.png">
+  <link rel="apple-touch-startup-image" media="(device-width: 414px) and (device-height: 896px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)" href="splash/splash-828x1792.png">
+  <link rel="apple-touch-startup-image" media="(device-width: 414px) and (device-height: 736px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)" href="splash/splash-1242x2208.png">
+  <link rel="apple-touch-startup-image" media="(device-width: 375px) and (device-height: 667px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)" href="splash/splash-750x1334.png">
+  <link rel="apple-touch-startup-image" media="(device-width: 320px) and (device-height: 568px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)" href="splash/splash-640x1136.png">
 
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
@@ -30,6 +45,14 @@
   <div class="status-band" aria-hidden="true"></div>
 
   <main id="app">
+    <!-- Shown only in Safari when the app is NOT installed yet (app.js decides) -->
+    <div id="installBanner" class="install-banner" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7.5 7.5L12 3l4.5 4.5"/><path d="M8 10H6.5A1.5 1.5 0 005 11.5v8A1.5 1.5 0 006.5 21h11a1.5 1.5 0 001.5-1.5v-8a1.5 1.5 0 00-1.5-1.5H16"/></svg>
+      <p><b>Install Plate Log:</b> tap <b>Share</b>, then <b>Add to Home Screen</b>.</p>
+      <button class="icon-btn sm" id="installClose" aria-label="Dismiss install tip">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
 
     <!-- ============ TODAY ============ -->
     <section id="view-today" class="view" aria-label="Today">
@@ -51,33 +74,27 @@
       <div class="hero" id="hero"></div>
       <div class="card" id="macros"></div>
 
-      <div class="card" id="addCard">
-        <h2>Add food</h2>
+      <!-- Logged foods: one collapsible card per meal -->
+      <div id="meals"></div>
+
+      <!-- Build a meal: pick foods, adjust amounts, add them all at once -->
+      <aside class="card builder" id="builder" aria-labelledby="builderTitle">
+        <h2 id="builderTitle">Build a meal</h2>
+        <div class="seg" id="bMeal" role="group" aria-label="Meal">
+          <button type="button" data-meal="Breakfast">Breakfast</button>
+          <button type="button" data-meal="Lunch">Lunch</button>
+          <button type="button" data-meal="Dinner">Dinner</button>
+          <button type="button" data-meal="Snack">Snack</button>
+        </div>
+        <div id="tplChips" class="tpl-chips"></div>
         <div class="search">
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>
           <input id="foodSearch" type="search" placeholder="Search your foods" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="search" aria-label="Search your foods">
         </div>
         <div id="suggest" class="suggest" hidden></div>
-        <div id="picked" class="picked" hidden>
-          <div class="picked-head">
-            <div>
-              <strong id="pickedName"></strong>
-              <small id="pickedPer"></small>
-            </div>
-            <button class="icon-btn sm" id="pickedClear" aria-label="Clear selection">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
-            </button>
-          </div>
-          <div class="row2">
-            <label class="field"><span>Amount</span>
-              <div class="with-unit"><input id="qty" type="text" inputmode="decimal" autocomplete="off"><span id="qtyUnit">g</span></div>
-            </label>
-            <label class="field"><span>Meal</span><select id="meal"></select></label>
-          </div>
-          <div id="preview" class="preview"></div>
-          <button id="addBtn" class="btn primary block">Add to log</button>
-        </div>
-      </div>
+        <ul id="bRows" class="b-rows"></ul>
+        <div id="bFoot"></div>
+      </aside>
 
       <div class="card" id="activityCard">
         <h2>Activity</h2>
@@ -91,8 +108,6 @@
         </div>
         <p class="hint" id="burnHint"></p>
       </div>
-
-      <div id="meals"></div>
     </section>
 
     <!-- ============ HISTORY ============ -->
@@ -143,7 +158,7 @@
               <label class="field"><span>Values are per</span><input id="fPer" type="text" inputmode="decimal" value="100"></label>
             </div>
             <div class="grid3">
-              <label class="field"><span>Energy (kcal)</span><input id="fKcal" data-k="kcal" type="text" inputmode="decimal"></label>
+              <label class="field"><span>Energy (kcal)</span><input id="fKcal" data-k="kcal" type="text" inputmode="numeric"></label>
               <label class="field"><span><i class="dot d-p"></i>Protein g</span><input id="fP" data-k="p" type="text" inputmode="decimal"></label>
               <label class="field"><span><i class="dot d-c"></i>Carbs g</span><input id="fC" data-k="c" type="text" inputmode="decimal"></label>
               <label class="field"><span><i class="dot d-sug"></i>of which sugars g</span><input id="fSug" data-k="sug" type="text" inputmode="decimal" placeholder="unknown"></label>
@@ -158,6 +173,11 @@
           </form>
         </div>
         <div id="savedActions"></div>
+      </div>
+
+      <div class="card" id="tplCard">
+        <div class="card-head"><h2>Saved meals</h2><span class="muted" id="tplCount"></span></div>
+        <ul id="tplList" class="food-list"></ul>
       </div>
 
       <div class="card">
@@ -212,6 +232,7 @@
         <h2>Settings · Backup</h2>
         <p class="hint">Your data lives only on this phone. Safari can clear website data, so <strong>export a backup every week</strong> and keep it in Files or iCloud Drive.</p>
         <p class="muted" id="lastExport"></p>
+        <p class="muted" id="storageStatus"></p>
         <div class="btn-row">
           <button class="btn primary" id="exportBtn">Export backup</button>
           <label class="btn soft">Import backup<input type="file" accept=".json,application/json" id="importFile" class="vh"></label>
@@ -238,6 +259,7 @@
   </nav>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <button id="updateBar" class="toast update-bar" type="button" hidden>New version ready — tap to update</button>
   <div id="sheet"></div>
 
   <script src="calc.js"></script>

@@ -14,7 +14,7 @@
   const NUTRIENTS = ['kcal', 'p', 'c', 'sug', 'f', 'fib', 'salt'];
   const OPTIONAL = ['sug', 'salt'];               // may be unknown in older data
   const roundFor = k => (k === 'kcal' ? r0 : k === 'salt' ? r2 : r1);
-  const DEFAULT_LIMITS = { sug: 50, salt: 6 };
+  const DEFAULT_LIMITS = { sug: 15, salt: 6 };   // used when a target has no sugars/salt limit
 
   // ---------- dates (local time, "YYYY-MM-DD") ----------
   const pad = n => String(n).padStart(2, '0');
@@ -125,7 +125,7 @@
 
   function numbersIn(s) {
     const out = [];
-    s.replace(/(<\s*)?(\d+(?:\.\d+)?)\s*(mg|kcal|kj|g)?/g, (m, lt, n, u) => { out.push({ v: parseFloat(n), unit: u || '', lt: !!lt }); return m; });
+    s.replace(/(<\s*)?(\d+(?:\.\d+)?)\s*(mg|kcal|kj|g)?/g, (m, lt, n, u) => { out.push({ v: parseFloat(n), raw: n, unit: u || '', lt: !!lt }); return m; });
     return out;
   }
 
@@ -145,9 +145,9 @@
     const clean = s => s.replace(/\(?\s*(pour|per|par|for)?\s*100\s*(g|gr|ml)\b\s*\)?/g, ' ').replace(/\d+(?:\.\d+)?\s*%/g, ' ');
     const lines = text.split(/\r?\n+/).map(clean).filter(l => l.trim());
 
-    // Energy: prefer a number directly followed by "kcal".
+    // Energy: prefer a number directly followed by "kcal" (OCR often garbles the end: "kc&", "kcai").
     for (const L of lines) {
-      const m = L.match(/(\d+(?:\.\d+)?)\s*kcal/);
+      const m = L.match(/(\d+(?:\.\d+)?)\s*kc/);
       if (m) { vals.kcal = r0(parseFloat(m[1])); read.kcal = true; break; }
     }
     if (vals.kcal == null) {
@@ -164,27 +164,55 @@
     }
 
     // Nutrients: split each line at "dont" / "of which" so "Glucides 60 g dont sucres 1,2 g" gives two parts.
-    let multiCol = false;
+    // First collect every nutrient row and its numbers, then decide.
+    const found = [];
     for (const L of lines) {
       for (const part of L.split(/\bdont\b|of\s*which/)) {
         for (const [key, re] of RULES) {
           const m = part.match(re);
           if (!m) continue;
-          if (key === 'skip' || vals[key] != null) break;
+          if (key === 'skip') break;
           const after = part.slice(m.index + m[0].length);
-          const n = numbersIn(after);
-          if (!n.length) {
-            if (/traces?/.test(after)) { vals[key] = 0; read[key] = true; }
-            break;
-          }
-          if (n.length > 1) multiCol = true;
-          let v = n[0].v;
-          if (key === 'sodium' && n[0].unit === 'mg') v = v / 1000;
-          vals[key] = v; read[key] = true;
+          found.push({ key, nums: numbersIn(after), traces: /traces?/.test(after) });
           break;
         }
       }
     }
+    // How many value columns does this table have? (e.g. "pour 100 g" + "par portion" = 2)
+    const counts = found.map(f => f.nums.length).filter(n => n > 0).sort((a, b) => a - b);
+    const columns = counts.length ? counts[Math.floor(counts.length / 2)] : 1;
+    const multiCol = columns > 1;
+    const LABEL = { p: 'protein', c: 'carbs', sug: 'sugars', f: 'fat', fib: 'fiber', salt: 'salt', sodium: 'sodium' };
+    for (const { key, nums, traces } of found) {
+      if (vals[key] != null || read[key + '_skip']) continue;
+      if (!nums.length) { if (traces) { vals[key] = 0; read[key] = true; } continue; }
+      // A row with fewer numbers than the table has columns: OCR lost one, and we can't tell which.
+      // Better to leave it red than to fill in the per-portion value by mistake.
+      if (multiCol && nums.length < columns) {
+        read[key + '_skip'] = true;
+        notes.push(`The ${LABEL[key]} row was only partly readable, so it was left empty — please type it in.`);
+        continue;
+      }
+      const n = nums[0];
+      let v = n.v;
+      // OCR often reads "1,2 g" as "1,29" (the "g" becomes a 9). Fix it when there's no unit after.
+      const decimals = (String(n.raw).split('.')[1] || '');
+      if (!n.unit && /9$/.test(decimals) && decimals.length >= (key === 'salt' ? 3 : 2)) {
+        const fixed = parseFloat(String(n.raw).slice(0, -1));
+        notes.push(`${LABEL[key][0].toUpperCase() + LABEL[key].slice(1)}: read “${n.raw}”, which is probably “${fixed} g” (a “g” read as a 9). Please check.`);
+        v = fixed;
+      }
+      if (key === 'sodium' && n.unit === 'mg') v = v / 1000;
+      // More than 100 g in 100 g is impossible: a decimal comma was lost (e.g. "7,9 g" read as "799").
+      if (v > 100 && !per100ml) {
+        read[key + '_skip'] = true;
+        notes.push(`${LABEL[key][0].toUpperCase() + LABEL[key].slice(1)} was read as “${n.raw} g”, which is impossible per 100 g (probably a lost decimal comma), so it was left empty — please type it in.`);
+        continue;
+      }
+      vals[key] = v; read[key] = true;
+    }
+    const partly = new Set(Object.keys(read).filter(k => k.endsWith('_skip')).map(k => k.slice(0, -5)));
+    for (const k of Object.keys(read)) if (k.endsWith('_skip')) delete read[k];
 
     // Sodium -> salt
     if (vals.salt == null && vals.sodium != null) {
@@ -201,7 +229,7 @@
     if (!per100) notes.push('“100 g” was not found on the label. Check that the values are per 100 g / 100 ml.');
     if (vals.sug != null && vals.c != null && vals.sug > vals.c) notes.push('Sugars are higher than total carbs — one of them is probably misread.');
     const LABELS = { kcal: 'energy (kcal)', p: 'protein', c: 'carbs', sug: 'sugars', f: 'fat', fib: 'fiber', salt: 'salt' };
-    const missing = NUTRIENTS.filter(k => vals[k] == null).map(k => LABELS[k]);
+    const missing = NUTRIENTS.filter(k => vals[k] == null && !partly.has(k)).map(k => LABELS[k]);
     if (missing.length) notes.push('Could not read: ' + missing.join(', ') + '. Please type them in (leave sugars/salt empty if the label has none).');
 
     return { vals, read, notes, per100ml };
